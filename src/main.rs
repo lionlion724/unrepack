@@ -223,8 +223,8 @@ fn parse() -> Result<Args> {
         }
     }
     // Keeping the repack, a bad block only means rerunning into an empty
-    // folder, and the MD5 check already caught damaged downloads; decoding
-    // everything twice isn't worth it there.
+    // folder; the source-file MD5 check (unless disabled) can catch damaged
+    // downloads, so decoding everything twice isn't worth it there.
     ensure!(
         [a.delete_each, a.free_as_read, a.free_per_block]
             .iter()
@@ -2150,7 +2150,7 @@ mod tests {
         fs::create_dir(d.path().join("MD5")).unwrap();
         fs::write(
             d.path().join("MD5").join("fitgirl.md5"),
-            "900150983cd24fb0d6963f7d28e17f72 *fg-01.bin\\n",
+            "900150983cd24fb0d6963f7d28e17f72 *fg-01.bin\n",
         )
         .unwrap();
 
