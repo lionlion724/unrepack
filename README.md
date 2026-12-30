@@ -126,7 +126,7 @@ use `unrepack-linux.sh` from the release zip, or
 through Wine:
 
 ```bash
-WINE=wine ./unrepack-linux.sh --memory-limit 5G extract "/path/to/repack" \
+WINE=wine bash ./unrepack-linux.sh --memory-limit 5G extract "/path/to/repack" \
   -o "/path/to/game" --include 'Data/level_3*'
 ```
 

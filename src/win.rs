@@ -17,10 +17,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetFileInformationByHandle, GetVolumeInformationByHandleW,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 use windows_sys::Win32::System::Ioctl::{
     FILE_ZERO_DATA_INFORMATION, FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA,
 };
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 
 /// `FILE_SUPPORTS_SPARSE_FILES`, which windows-sys keeps under SystemServices.
 const FILE_SUPPORTS_SPARSE_FILES: u32 = 0x40;

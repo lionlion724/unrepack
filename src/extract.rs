@@ -1159,7 +1159,11 @@ fn block_selected(
     options: BlockOptions<'_>,
     progress: &mut Progress,
 ) -> Result<()> {
-    let BlockOptions { out, free, selected } = options;
+    let BlockOptions {
+        out,
+        free,
+        selected,
+    } = options;
     if let Some(out) = out {
         // Selected files create their own parent folders. Avoid unrelated empty
         // directory entries when only a subset of the archive is requested.
