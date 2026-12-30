@@ -140,6 +140,17 @@ cgroup to OOM-kill a process and stop the extraction.
 
 When it finishes, unrepack says where the game's .exe is, as one line on stdout: `game: <path>` when `Setup.exe` declares a shortcut to an .exe in the game folder (the desktop one first, then the Start menu one; uninstallers, redistributables and shortcuts that take a setting Setup only knows at install time are left out), or `game (a guess): <path>`, up to three, when it declares none. The path is followed by tab, parameters, tab, working folder and tab, the shortcut's name when Setup gives them. Nothing is started.
 
+### Input data-file integrity check
+
+Before extracting, unrepack hashes the repack's input data files against any lists in the source
+folder's `MD5` directory. This catches damaged or incomplete downloads before a decoder touches
+them. It is separate from `--no-verify`, which controls the additional full decode/CRC pass used
+when freeing or deleting input files.
+
+For a faster start, `--no-md5-check` skips this source-file MD5 pass. It does not disable the
+archive CRC checks on selected files as they are extracted. Use it only when you trust the
+download or have already checked it with your torrent client.
+
 ### Check the finished game
 
 A FitGirl repack puts an MD5 list of the game's files in `_Redist\fitgirl.md5`, and some games one more per language beside it. After a run that followed Setup's steps, unrepack checks the game against the lists Setup put there, as the last thing it does, after the `done:` line:
@@ -189,7 +200,8 @@ The repack's own decoders are needed too: `cls-*.dll` plug-ins, their `cls-*_x64
 | `--free-as-read` | Free each data file's bytes as they are decoded. The block being decoded is kept whole until space runs low; a crash after that loses that data file's freed part (see [When a run stops](#when-a-run-stops)) |
 | `--free-per-block` | Free a block's bytes only once its files are on disk. A crash loses nothing, but a data file that is one block frees nothing until it is done |
 | `--verify` | Decode everything once, checking every CRC, before writing anything. On by default when freeing or deleting; doubles the time |
-| `--no-verify` | Skip that pass even when freeing or deleting. Removes the safety net |
+| `--no-verify` | Skip that extra decode/CRC pass even when freeing or deleting. Removes the safety net |
+| `--no-md5-check` | Skip hashing the repack's input data files against its `MD5\*.md5` list. Selected output files are still checked against their archive CRCs |
 | `-y, --yes` | Don't ask before freeing or deleting |
 
 ### Space each mode needs
