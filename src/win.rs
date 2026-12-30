@@ -20,9 +20,14 @@ use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
     FILE_ZERO_DATA_INFORMATION, FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA,
 };
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 
 /// `FILE_SUPPORTS_SPARSE_FILES`, which windows-sys keeps under SystemServices.
 const FILE_SUPPORTS_SPARSE_FILES: u32 = 0x40;
+
+/// An explicit cap requires every decoder to be successfully placed in the job.
+static REQUIRE_JOB_ASSIGNMENT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// NTFS frees sparse ranges in units of 16 clusters, at most 1 MiB, so
 /// punches are rounded inwards to that.
@@ -53,18 +58,84 @@ fn job() -> usize {
     })
 }
 
-/// Puts a decoder in the job. ponytail: assigned just after spawn, so a
-/// grandchild started in that instant would escape; spawn suspended if seen.
-pub fn adopt(child: &std::process::Child) {
-    let j = job();
-    if j != 0 {
-        unsafe {
-            windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(
-                j as _,
-                child.as_raw_handle() as _,
-            )
-        };
+/// Returns true in Wine, which exports this ntdll entry point.
+fn running_under_wine() -> bool {
+    unsafe {
+        let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+        !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
     }
+}
+
+/// Caps committed memory for the combined decoder process tree. The main
+/// unrepack process and the operating system are not included.
+pub fn set_decoder_memory_limit(bytes: u64) -> io::Result<()> {
+    if running_under_wine() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Wine does not enforce Windows Job Object memory limits; on Linux use scripts/unrepack-linux.sh --memory-limit <size> so systemd cgroups cap the Wine process tree",
+        ));
+    }
+    use windows_sys::Win32::System::JobObjects::{
+        JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    let bytes = usize::try_from(bytes)
+        .map_err(|_| io::Error::other("memory limit does not fit this Windows architecture"))?;
+    let j = job();
+    if j == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    info.BasicLimitInformation.LimitFlags =
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_JOB_MEMORY;
+    info.JobMemoryLimit = bytes;
+    let ok = unsafe {
+        SetInformationJobObject(
+            j as _,
+            JobObjectExtendedLimitInformation,
+            (&raw const info).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    REQUIRE_JOB_ASSIGNMENT.store(true, std::sync::atomic::Ordering::Release);
+    Ok(())
+}
+
+/// Puts a decoder in the job. When an explicit cap is set, failure to assign
+/// a process is fatal rather than silently leaving that decoder unbounded.
+pub fn adopt(child: &std::process::Child) -> io::Result<()> {
+    let j = job();
+    if j == 0 {
+        if REQUIRE_JOB_ASSIGNMENT.load(std::sync::atomic::Ordering::Acquire) {
+            let e = io::Error::last_os_error();
+            unsafe {
+                windows_sys::Win32::System::Threading::TerminateProcess(
+                    child.as_raw_handle() as _,
+                    1,
+                );
+            }
+            return Err(e);
+        }
+        return Ok(());
+    }
+    let ok = unsafe {
+        windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(
+            j as _,
+            child.as_raw_handle() as _,
+        )
+    };
+    if ok == 0 && REQUIRE_JOB_ASSIGNMENT.load(std::sync::atomic::Ordering::Acquire) {
+        let e = io::Error::last_os_error();
+        unsafe {
+            windows_sys::Win32::System::Threading::TerminateProcess(child.as_raw_handle() as _, 1);
+        }
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Kills every decoder. The job stays usable for later ones.

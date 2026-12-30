@@ -88,7 +88,68 @@ unrepack check "D:\Games\Game"                                             # che
 
 The input can be a repack folder (every FreeArc data file in it is used) or one or more data files.
 
+### Select individual archive members
+
+Use `--include` more than once, or put patterns in a text file and pass it with
+`--include-from`. Matching is case-insensitive. A pattern without a slash is
+matched against each filename; otherwise it is matched against the archive-relative
+path. `*` and `?` match within one directory component, while `**` can cross
+directories. A trailing slash selects everything below that directory.
+
+```powershell
+unrepack extract "Game [FitGirl Repack]" -o "D:\Selected" --include "Data\*.pak" --include "levels\level_3*"
+unrepack extract "Game [DODI Repack]" -o "D:\Selected" --include-from "wanted-files.txt"
+```
+
+Only solid blocks containing a matching file are decoded. When a selected file
+shares a solid block with other files, the block still has to be decoded in sequence;
+unselected entries are consumed and discarded, without creating files or spending
+time calculating their individual CRCs. Selected files are CRC-checked as usual.
+Selective mode extracts raw archive members: it deliberately skips Setup.exe patch,
+rebuild and post-install commands, so it may not produce a complete, playable game.
+It cannot be combined with `--delete-each`, `--free-as-read` or
+`--free-per-block`, because unselected archive data must be retained.
+
+On native Windows, `--memory-limit 5G` applies a Windows Job Object cap to the
+combined committed memory of decoder processes and their child helpers. It does
+not include unrepack itself or the operating system. Reaching the cap can make
+a decoder allocation fail and stop extraction; raise the cap or omit the option
+if that happens. Passing `--memory-limit` directly to the Windows executable
+under Wine is refused because Wine does not enforce the Job Object limit. On
+Linux under Wine, use the systemd-cgroup launcher below instead.
+
+### Linux and Wine
+
+The program itself remains a Windows executable. On Linux (including ARM64),
+use `unrepack-linux.sh` from the release zip, or
+`scripts/unrepack-linux.sh` from a source checkout. It runs the Windows CLI
+through Wine:
+
+```bash
+WINE=wine bash ./unrepack-linux.sh --memory-limit 5G extract "/path/to/repack" \
+  -o "/path/to/game" --include 'Data/level_3*'
+```
+
+Set `UNREPACK_EXE=/full/path/to/unrepack.exe` if it is not next to the script
+or in the usual source-build locations. Set `WINE` or `WINE_BIN` to the Wine
+executable you use. The memory-limited mode requires `systemd-run`, an active
+systemd user manager, and an available systemd memory controller. It fails
+rather than silently running without the requested limit. The limit covers
+the Wine scope and extraction/codec subprocesses; reaching it can cause the
+cgroup to OOM-kill a process and stop the extraction.
+
 When it finishes, unrepack says where the game's .exe is, as one line on stdout: `game: <path>` when `Setup.exe` declares a shortcut to an .exe in the game folder (the desktop one first, then the Start menu one; uninstallers, redistributables and shortcuts that take a setting Setup only knows at install time are left out), or `game (a guess): <path>`, up to three, when it declares none. The path is followed by tab, parameters, tab, working folder and tab, the shortcut's name when Setup gives them. Nothing is started.
+
+### Input data-file integrity check
+
+Before extracting, unrepack hashes the repack's input data files against any lists in the source
+folder's `MD5` directory. This catches damaged or incomplete downloads before a decoder touches
+them. It is separate from `--no-verify`, which controls the additional full decode/CRC pass used
+when freeing or deleting input files.
+
+For a faster start, `--no-md5-check` skips this source-file MD5 pass. It does not disable the
+archive CRC checks on selected files as they are extracted. Use it only when you trust the
+download or have already checked it with your torrent client.
 
 ### Check the finished game
 
@@ -131,12 +192,16 @@ The repack's own decoders are needed too: `cls-*.dll` plug-ins, their `cls-*_x64
 | `--host <exe>` | The 32-bit CLS host. Default: `unrepack-clshost.exe` next to `unrepack.exe` |
 | `--work <dir>` | Where decoders run and keep their temp files. Default: `<output>\.unrepack-work` |
 | `--log <file>` | Also write every message, and a progress line every 5 s, to a file |
+| `--include <glob>` | Extract only matching archive members; repeat for more patterns |
+| `--include-from <file>` | Read one include pattern per line; blank lines and lines beginning with `#` are ignored |
+| `--memory-limit <size>` | Cap the combined committed memory of decoder processes (for example `5G`) |
 | `--check` | Plan only: say whether it fits, change nothing |
 | `--delete-each` | Delete each data file once all of it is extracted |
 | `--free-as-read` | Free each data file's bytes as they are decoded. The block being decoded is kept whole until space runs low; a crash after that loses that data file's freed part (see [When a run stops](#when-a-run-stops)) |
 | `--free-per-block` | Free a block's bytes only once its files are on disk. A crash loses nothing, but a data file that is one block frees nothing until it is done |
 | `--verify` | Decode everything once, checking every CRC, before writing anything. On by default when freeing or deleting; doubles the time |
-| `--no-verify` | Skip that pass even when freeing or deleting. Removes the safety net |
+| `--no-verify` | Skip that extra decode/CRC pass even when freeing or deleting. Removes the safety net |
+| `--no-md5-check` | Skip hashing the repack's input data files against its `MD5\*.md5` list. Selected output files are still checked against their archive CRCs |
 | `-y, --yes` | Don't ask before freeing or deleting |
 
 ### Space each mode needs
