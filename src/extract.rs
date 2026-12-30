@@ -1127,7 +1127,7 @@ struct BlockOptions<'a> {
 
 /// Test helper for the unfiltered block decoder.
 #[cfg(test)]
-fn block(
+pub(crate) fn block(
     data: &Path,
     file: &File,
     block: &Block,
