@@ -1148,7 +1148,11 @@ fn block_selected(
     if let Some(out) = out {
         // Selected files create their own parent folders. Avoid unrelated empty
         // directory entries when only a subset of the archive is requested.
-        for e in block.entries.iter().filter(|e| e.is_dir && selected.is_none()) {
+        for e in block
+            .entries
+            .iter()
+            .filter(|e| e.is_dir && selected.is_none())
+        {
             fs::create_dir_all(out.join(&e.path))
                 .with_context(|| format!("creating {}", out.join(&e.path).display()))?;
         }
@@ -1156,8 +1160,7 @@ fn block_selected(
     if block.entries.iter().all(|e| e.is_dir || e.size == 0) && block.packed == 0 {
         if let Some(out) = out {
             for e in block.entries.iter().filter(|e| {
-                !e.is_dir
-                    && selected.is_none_or(|s| s.contains(&crate::selection::key(&e.path)))
+                !e.is_dir && selected.is_none_or(|s| s.contains(&crate::selection::key(&e.path)))
             }) {
                 create_file(&out.join(&e.path))?;
             }
@@ -1227,8 +1230,7 @@ pub fn leftovers_selected(
         .iter()
         .flat_map(|b| &b.entries)
         .filter(|e| {
-            !e.is_dir
-                && selected.is_none_or(|s| s.contains(&crate::selection::key(&e.path)))
+            !e.is_dir && selected.is_none_or(|s| s.contains(&crate::selection::key(&e.path)))
         })
         .flat_map(|e| {
             let t = out.join(&e.path);
@@ -1280,7 +1282,11 @@ fn entries(
     };
     for e in block.entries.iter().filter(|e| !e.is_dir) {
         let wanted = selected.is_none_or(|s| s.contains(&crate::selection::key(&e.path)));
-        let target = if wanted { out.map(|o| o.join(&e.path)) } else { None };
+        let target = if wanted {
+            out.map(|o| o.join(&e.path))
+        } else {
+            None
+        };
         let part = target.as_deref().map(part);
         let mut file = part.as_deref().map(create_file).transpose()?;
         let mut crc = wanted.then(|| block.crc.hasher());
@@ -1378,8 +1384,7 @@ pub fn on_disk_selected(
 ) -> Result<bool> {
     let mut buf = vec![0u8; 1 << 20];
     for e in block.entries.iter().filter(|e| {
-        !e.is_dir
-            && selected.is_none_or(|s| s.contains(&crate::selection::key(&e.path)))
+        !e.is_dir && selected.is_none_or(|s| s.contains(&crate::selection::key(&e.path)))
     }) {
         let Ok(mut f) = File::open(out.join(&e.path)) else {
             return Ok(false);

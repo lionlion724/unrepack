@@ -88,33 +88,6 @@ unrepack check "D:\Games\Game"                                             # che
 
 The input can be a repack folder (every FreeArc data file in it is used) or one or more data files.
 
-### Select individual archive members
-
-Use `--include` more than once, or put patterns in a text file and pass it with
-`--include-from`. Matching is case-insensitive. A pattern without a slash is
-matched against each filename; otherwise it is matched against the archive-relative
-path. `*` and `?` match within one directory component, while `**` can cross
-directories. A trailing slash selects everything below that directory.
-
-```powershell
-unrepack extract "Game [FitGirl Repack]" -o "D:\Selected" --include "Data\*.pak" --include "levels\level_3*"
-unrepack extract "Game [DODI Repack]" -o "D:\Selected" --include-from "wanted-files.txt"
-```
-
-Only solid blocks containing a matching file are decoded. When a selected file
-shares a solid block with other files, the block still has to be decoded in sequence;
-unselected entries are consumed and discarded, without creating files or spending
-time calculating their individual CRCs. Selected files are CRC-checked as usual.
-Selective mode extracts raw archive members: it deliberately skips Setup.exe patch,
-rebuild and post-install commands, so it may not produce a complete, playable game.
-It cannot be combined with `--delete-each`, `--free-as-read` or
-`--free-per-block`, because unselected archive data must be retained.
-
-`--memory-limit 5G` applies a Windows Job Object cap to the combined committed
-memory of decoder processes and their child helpers. It does not include unrepack
-itself or the operating system. Reaching the cap can make a decoder allocation
-fail and stop extraction; raise the cap or omit the option if that happens.
-
 When it finishes, unrepack says where the game's .exe is, as one line on stdout: `game: <path>` when `Setup.exe` declares a shortcut to an .exe in the game folder (the desktop one first, then the Start menu one; uninstallers, redistributables and shortcuts that take a setting Setup only knows at install time are left out), or `game (a guess): <path>`, up to three, when it declares none. The path is followed by tab, parameters, tab, working folder and tab, the shortcut's name when Setup gives them. Nothing is started.
 
 ### Check the finished game
@@ -158,9 +131,6 @@ The repack's own decoders are needed too: `cls-*.dll` plug-ins, their `cls-*_x64
 | `--host <exe>` | The 32-bit CLS host. Default: `unrepack-clshost.exe` next to `unrepack.exe` |
 | `--work <dir>` | Where decoders run and keep their temp files. Default: `<output>\.unrepack-work` |
 | `--log <file>` | Also write every message, and a progress line every 5 s, to a file |
-| `--include <glob>` | Extract only matching archive members; repeat for more patterns |
-| `--include-from <file>` | Read one include pattern per line; blank lines and lines beginning with `#` are ignored |
-| `--memory-limit <size>` | Cap the combined committed memory of decoder processes (for example `5G`) |
 | `--check` | Plan only: say whether it fits, change nothing |
 | `--delete-each` | Delete each data file once all of it is extracted |
 | `--free-as-read` | Free each data file's bytes as they are decoded. The block being decoded is kept whole until space runs low; a crash after that loses that data file's freed part (see [When a run stops](#when-a-run-stops)) |

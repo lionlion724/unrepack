@@ -110,13 +110,15 @@ struct Args {
     yes: bool,
 }
 
-
 /// Parses a human-readable decoder memory cap. Units are binary: K/M/G/T,
 /// optionally followed by B or iB (for example 512M, 5G, 2GiB).
 fn parse_memory_limit(s: &str) -> Result<u64> {
     let s = s.trim();
     let digits = s.bytes().take_while(u8::is_ascii_digit).count();
-    ensure!(digits > 0, "memory limit '{s}' must start with a number, e.g. 5G");
+    ensure!(
+        digits > 0,
+        "memory limit '{s}' must start with a number, e.g. 5G"
+    );
     let n: u64 = s[..digits]
         .parse()
         .with_context(|| format!("invalid memory limit '{s}'"))?;
@@ -129,7 +131,9 @@ fn parse_memory_limit(s: &str) -> Result<u64> {
         "t" | "tb" | "tib" => 1u64 << 40,
         _ => bail!("unknown memory limit unit '{unit}'; use B, K, M, G or T (for example 5G)"),
     };
-    let bytes = n.checked_mul(multiplier).context("memory limit is too large")?;
+    let bytes = n
+        .checked_mul(multiplier)
+        .context("memory limit is too large")?;
     ensure!(bytes > 0, "memory limit must be greater than zero");
     Ok(bytes)
 }
@@ -194,7 +198,9 @@ fn parse() -> Result<Args> {
             "--host" => a.host = Some(value("--host")?),
             "--work" => a.work = Some(value("--work")?),
             "--log" => a.log = Some(value("--log")?),
-            "--include" => a.include.push(value("--include")?.to_string_lossy().into_owned()),
+            "--include" => a
+                .include
+                .push(value("--include")?.to_string_lossy().into_owned()),
             "--include-from" => a.include_from = Some(value("--include-from")?),
             "--memory-limit" => {
                 let v = value("--memory-limit")?;
@@ -954,10 +960,7 @@ fn space_needed_selected(
     let size = |b: &freearc::Block| -> u64 {
         b.entries
             .iter()
-            .filter(|e| {
-                !e.is_dir
-                    && selected.is_none_or(|s| s.contains(&selection::key(&e.path)))
-            })
+            .filter(|e| !e.is_dir && selected.is_none_or(|s| s.contains(&selection::key(&e.path))))
             .map(|e| e.size.next_multiple_of(4096))
             .sum()
     };
@@ -1109,7 +1112,7 @@ fn extract_cmd(a: Args) -> Result<()> {
     let selection = selection_from_args(&a)?;
     ensure!(
         selection.is_none() || !(a.delete_each || a.free_as_read || a.free_per_block),
-        "--include cannot be combined with --delete-each, --free-as-read or --free-per-block:          selective extraction leaves unselected blocks in the repack"
+        "--include cannot be combined with --delete-each, --free-as-read or --free-per-block; selective extraction leaves unselected archive data in the repack"
     );
     win::watch_memory();
     if let Some(limit) = a.memory_limit {
@@ -1130,7 +1133,7 @@ fn extract_cmd(a: Args) -> Result<()> {
             .map_or_else(Vec::new, |s| s.patterns().to_vec());
         ensure!(
             j.header.includes == wanted,
-            "the output folder holds an extraction with different --include patterns;              run the same command again, or extract into an empty folder"
+            "the output folder holds an extraction with different --include patterns; rerun with the same patterns or use an empty folder"
         );
     }
     let files = match &prior {
@@ -1149,7 +1152,9 @@ fn extract_cmd(a: Args) -> Result<()> {
     let zips = zip::sniff(files.iter().find(|f| f.exists()).unwrap_or(&files[0]));
     let steps = if zips || selection.is_some() {
         if selection.is_some() {
-            note!("selective mode: extracting archive members directly; Setup.exe patch/rebuild steps will not run");
+            note!(
+                "selective mode: extracting archive members directly; Setup.exe patch/rebuild steps will not run"
+            );
         }
         None
     } else {
@@ -1287,9 +1292,10 @@ fn extract_cmd(a: Args) -> Result<()> {
         );
         for (_, archive) in &mut jobs {
             archive.blocks.retain(|block| {
-                block.entries.iter().any(|entry| {
-                    !entry.is_dir && selected.contains(&selection::key(&entry.path))
-                })
+                block
+                    .entries
+                    .iter()
+                    .any(|entry| !entry.is_dir && selected.contains(&selection::key(&entry.path)))
             });
         }
         Some(selected)
@@ -1532,13 +1538,6 @@ fn extract_cmd(a: Args) -> Result<()> {
         _ => Vec::new(),
     };
     if let Some(j) = &prior {
-        let wanted = selection
-            .as_ref()
-            .map_or_else(Vec::new, |s| s.patterns().to_vec());
-        ensure!(
-            j.header.includes == wanted,
-            "the output folder holds an extraction with different --include patterns;              run the same command again, or extract into an empty folder"
-        );
         ensure!(
             j.header.mode == mode,
             "{} holds an extraction that stopped, started {}; run it again the same way, or \

@@ -397,6 +397,29 @@ fn selective_extraction_supports_globs_and_refuses_a_miss() {
 }
 
 #[test]
+fn include_from_reads_patterns_and_ignores_comments() {
+    let t = tempfile::tempdir().unwrap();
+    let arc = t.path().join("data1.doi");
+    write_archive(&arc, "storing", &sample_files(), false);
+    let list = t.path().join("wanted.txt");
+    fs::write(&list, "# keep only these\n game/data/*.bin \nroot.ini\n").unwrap();
+    let out = t.path().join("out");
+    let o = unrepack(&[
+        "extract".as_ref(),
+        arc.as_os_str(),
+        "-o".as_ref(),
+        out.as_os_str(),
+        "--include-from".as_ref(),
+        list.as_os_str(),
+        "--yes".as_ref(),
+    ]);
+    ok(&o);
+    assert!(out.join("game/data/big.bin").is_file());
+    assert!(out.join("root.ini").is_file());
+    assert!(!out.join("game/readme.txt").exists());
+}
+
+#[test]
 fn selective_extraction_resumes_only_with_the_same_patterns() {
     let t = tempfile::tempdir().unwrap();
     let arc = t.path().join("data1.doi");
@@ -415,7 +438,10 @@ fn selective_extraction_resumes_only_with_the_same_patterns() {
     };
 
     let stopped = run("game/data/big.bin", true);
-    assert!(!stopped.status.success(), "test crash did not interrupt extraction");
+    assert!(
+        !stopped.status.success(),
+        "test crash did not interrupt extraction"
+    );
     assert!(out.join(".unrepack-resume").is_file());
 
     let changed = run("root.ini", false);
@@ -438,10 +464,7 @@ fn selective_extraction_resumes_only_with_the_same_patterns() {
 
 #[test]
 fn selective_mode_refuses_to_free_the_repack() {
-    let (t, _arc, o) = extract(
-        "storing",
-        &["--include", "root.ini", "--free-as-read"],
-    );
+    let (t, _arc, o) = extract("storing", &["--include", "root.ini", "--free-as-read"]);
     assert!(!o.status.success());
     assert!(
         String::from_utf8_lossy(&o.stderr).contains("cannot be combined"),

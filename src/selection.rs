@@ -20,9 +20,14 @@ impl Selection {
             .map(|p| normalize(&p))
             .filter(|p| !p.is_empty())
             .collect();
-        ensure!(!patterns.is_empty(), "at least one non-empty include pattern is required");
         ensure!(
-            patterns.iter().all(|p| !p.contains('\n') && !p.contains('\r')),
+            !patterns.is_empty(),
+            "at least one non-empty include pattern is required"
+        );
+        ensure!(
+            patterns
+                .iter()
+                .all(|p| !p.contains('\n') && !p.contains('\r')),
             "include patterns must each fit on one line"
         );
         Ok(Self { patterns })
@@ -89,9 +94,8 @@ fn glob_match(pattern: &str, value: &str) -> bool {
                         next += 1;
                     }
                     // "**/name" also matches "name" at the root.
-                    let root_match = double
-                        && p.get(next) == Some(&'/')
-                        && go(p, v, next + 1, vi, memo);
+                    let root_match =
+                        double && p.get(next) == Some(&'/') && go(p, v, next + 1, vi, memo);
                     if root_match || go(p, v, next, vi, memo) {
                         true
                     } else {

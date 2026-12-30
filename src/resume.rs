@@ -66,8 +66,6 @@ impl Mode {
 /// What a journal was started for.
 pub struct Header {
     pub mode: Mode,
-    /// Normalized member-selection patterns; empty means a full extraction.
-    pub includes: Vec<String>,
     /// Data files in extraction order.
     pub data: Vec<DataFile>,
 }
@@ -82,10 +80,7 @@ pub struct DataFile {
 
 impl Header {
     fn text(&self) -> String {
-        let mut s = format!("unrepack-resume 2\nmode {}\n", self.mode.name());
-        for include in &self.includes {
-            s += &format!("include {include}\n");
-        }
+        let mut s = format!("unrepack-resume 1\nmode {}\n", self.mode.name());
         for d in &self.data {
             s += &format!("data {} {} {}\n", d.len, d.blocks, d.path.display());
         }
@@ -132,8 +127,7 @@ pub fn peek(out: &Path) -> Result<Option<Journal>> {
         )
     };
     let mut lines = text.lines();
-    let version = lines.next().context("empty resume journal")?;
-    if version != "unrepack-resume 1" && version != "unrepack-resume 2" {
+    if lines.next() != Some("unrepack-resume 1") {
         bail!(
             "{} was written by a newer unrepack, or is damaged",
             path.display()
@@ -146,21 +140,11 @@ pub fn peek(out: &Path) -> Result<Option<Journal>> {
         Some("free-per-block") => Mode::FreePerBlock,
         _ => bail!(bad()),
     };
-    let mut includes = Vec::new();
     let mut data = Vec::new();
     loop {
         let l = lines.next().with_context(bad)?;
         if l == "end" {
             break;
-        }
-        if let Some(pattern) = l.strip_prefix("include ") {
-            ensure!(
-                version == "unrepack-resume 2",
-                "invalid include entry in {}",
-                path.display()
-            );
-            includes.push(pattern.to_owned());
-            continue;
         }
         let mut w = l.strip_prefix("data ").with_context(bad)?.splitn(3, ' ');
         let mut num = || {
@@ -182,11 +166,7 @@ pub fn peek(out: &Path) -> Result<Option<Journal>> {
             .open(&path)
             .with_context(|| format!("opening {}", path.display()))?,
         path,
-        header: Header {
-            mode,
-            includes,
-            data,
-        },
+        header: Header { mode, data },
         done: vec![0; n],
         steps: 0,
         begun: None,
@@ -382,7 +362,6 @@ mod tests {
             dir.path(),
             Header {
                 mode: Mode::FreeAsRead,
-                includes: Vec::new(),
                 data: vec![
                     DataFile {
                         path: "C:\\r\\data1.doi".into(),

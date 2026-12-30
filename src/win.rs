@@ -95,11 +95,17 @@ pub fn set_decoder_memory_limit(bytes: u64) -> io::Result<()> {
 pub fn adopt(child: &std::process::Child) -> io::Result<()> {
     let j = job();
     if j == 0 {
-        return if REQUIRE_JOB_ASSIGNMENT.load(std::sync::atomic::Ordering::Acquire) {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(())
-        };
+        if REQUIRE_JOB_ASSIGNMENT.load(std::sync::atomic::Ordering::Acquire) {
+            let e = io::Error::last_os_error();
+            unsafe {
+                windows_sys::Win32::System::Threading::TerminateProcess(
+                    child.as_raw_handle() as _,
+                    1,
+                );
+            }
+            return Err(e);
+        }
+        return Ok(());
     }
     let ok = unsafe {
         windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(
@@ -110,10 +116,7 @@ pub fn adopt(child: &std::process::Child) -> io::Result<()> {
     if ok == 0 && REQUIRE_JOB_ASSIGNMENT.load(std::sync::atomic::Ordering::Acquire) {
         let e = io::Error::last_os_error();
         unsafe {
-            windows_sys::Win32::System::Threading::TerminateProcess(
-                child.as_raw_handle() as _,
-                1,
-            );
+            windows_sys::Win32::System::Threading::TerminateProcess(child.as_raw_handle() as _, 1);
         }
         return Err(e);
     }
