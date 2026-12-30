@@ -1,1 +1,4 @@
 testdata/*.bin binary
+
+# Shell launchers must keep Unix line endings (the shebang cannot contain CRLF).
+*.sh text eol=lf
