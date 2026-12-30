@@ -1303,10 +1303,21 @@ fn extract_cmd(a: Args) -> Result<()> {
         None
     };
     if let Some(j) = &prior {
-        for (i, (_, archive)) in jobs.iter().enumerate() {
+        for (i, (file, archive)) in jobs.iter().enumerate() {
+            // A data file already deleted by a completed --delete-each job is
+            // represented by an empty archive in jobs; do not compare its
+            // empty block list with the original count saved in the journal.
+            if !file.exists() {
+                ensure!(
+                    j.complete(i),
+                    "{} is missing, and the extraction that stopped hadn't finished it",
+                    file.display()
+                );
+                continue;
+            }
             ensure!(
                 archive.blocks.len() == j.header.data[i].blocks,
-                "{} has a different selected block index than the interrupted extraction",
+                "{} has a different archive block index than the interrupted extraction",
                 j.header.data[i].path.display()
             );
         }
