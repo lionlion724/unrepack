@@ -78,6 +78,8 @@ Options:
                     On by default when freeing or deleting, where it stops a bad repack
                     before any of it is gone; it doubles the time
   --no-verify       skip that pass even when freeing or deleting (removes the safety net)
+  --no-md5-check    skip hashing the repack's input data files against its MD5 list
+                    (selected output files are still checked against their archive CRCs)
   --yes             don't ask before freeing or deleting
 
 A finished extraction says where the game's .exe is, `game: <path>` when Setup.exe
@@ -107,6 +109,7 @@ struct Args {
     free_as_read: bool,
     free_per_block: bool,
     verify: bool,
+    no_md5_check: bool,
     yes: bool,
 }
 
@@ -183,6 +186,7 @@ fn parse() -> Result<Args> {
         free_as_read: false,
         free_per_block: false,
         verify: false,
+        no_md5_check: false,
         yes: false,
     };
     let mut verify = None;
@@ -212,6 +216,7 @@ fn parse() -> Result<Args> {
             "--free-per-block" => a.free_per_block = true,
             "--verify" => verify = Some(true),
             "--no-verify" => verify = Some(false),
+            "--no-md5-check" => a.no_md5_check = true,
             "--yes" | "-y" => a.yes = true,
             s if s.starts_with('-') => bail!("unknown option {s}\n\n{USAGE}"),
             _ => a.inputs.push(PathBuf::from(arg)),
@@ -1103,6 +1108,16 @@ fn md5_check(files: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     Ok(kept)
 }
 
+/// Optionally checks input data files against the repack's MD5 list.
+fn maybe_md5_check(files: Vec<PathBuf>, enabled: bool) -> Result<Vec<PathBuf>> {
+    if enabled {
+        md5_check(files)
+    } else {
+        note!("skipping the repack data-file MD5 check (--no-md5-check)");
+        Ok(files)
+    }
+}
+
 fn extract_cmd(a: Args) -> Result<()> {
     let out = a
         .out
@@ -1138,7 +1153,7 @@ fn extract_cmd(a: Args) -> Result<()> {
     }
     let files = match &prior {
         Some(j) => resumed_files(j, &a.inputs)?,
-        None => md5_check(data_files(&a.inputs)?)?,
+        None => maybe_md5_check(data_files(&a.inputs)?, !a.no_md5_check)?,
     };
     let src_dir = files[0].parent().map(Path::to_path_buf).unwrap_or_default();
     let lname = |p: &Path| {
@@ -2125,6 +2140,22 @@ mod tests {
                 crc: freearc::Crc::Ieee,
             }],
         }
+    }
+
+    #[test]
+    fn no_md5_check_keeps_required_data_file_without_hashing_it() {
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path().join("fg-01.bin");
+        fs::write(&data, b"not the expected contents").unwrap();
+        fs::create_dir(d.path().join("MD5")).unwrap();
+        fs::write(
+            d.path().join("MD5").join("fitgirl.md5"),
+            "900150983cd24fb0d6963f7d28e17f72 *fg-01.bin\\n",
+        )
+        .unwrap();
+
+        let files = maybe_md5_check(vec![data.clone()], false).unwrap();
+        assert_eq!(files, vec![data]);
     }
 
     #[test]
