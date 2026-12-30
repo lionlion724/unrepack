@@ -11,6 +11,7 @@
 //! freed or deleted, and a marker file next to a partly freed data file
 //! keeps anything but a rerun of the same extraction away from it.
 
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -343,7 +344,7 @@ impl External {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()?;
-            win::adopt(&child);
+            win::adopt(&child)?;
             let talk = forward(child.stderr.take().unwrap());
             let mut stdin = child.stdin.take().unwrap();
             let n = std::thread::scope(|s| {
@@ -375,7 +376,7 @@ impl External {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        win::adopt(&child);
+        win::adopt(&child)?;
         let o = child.wait_with_output()?;
         let said = String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned();
         let said: Vec<&str> = said
@@ -918,7 +919,7 @@ impl Chain {
                 .stderr(Stdio::piped())
                 .spawn()
                 .with_context(|| format!("starting the decoder for '{name}'"))?;
-            win::adopt(&child);
+            win::adopt(&child).context("assigning decoder process to the process job")?;
             talk.push(forward(child.stderr.take().unwrap()));
             let mut stdin = child.stdin.take().unwrap();
             let stdout = child.stdout.take().unwrap();
@@ -1130,15 +1131,34 @@ pub fn block(
     free: Option<&Arc<Freeing>>,
     progress: &mut Progress,
 ) -> Result<()> {
+    block_selected(data, file, block, dec, out, free, None, progress)
+}
+
+/// Decodes a complete solid block, but only creates selected output members.
+fn block_selected(
+    data: &Path,
+    file: &File,
+    block: &Block,
+    dec: &Decoders,
+    out: Option<&Path>,
+    free: Option<&Arc<Freeing>>,
+    selected: Option<&HashSet<String>>,
+    progress: &mut Progress,
+) -> Result<()> {
     if let Some(out) = out {
-        for e in block.entries.iter().filter(|e| e.is_dir) {
+        // Selected files create their own parent folders. Avoid unrelated empty
+        // directory entries when only a subset of the archive is requested.
+        for e in block.entries.iter().filter(|e| e.is_dir && selected.is_none()) {
             fs::create_dir_all(out.join(&e.path))
                 .with_context(|| format!("creating {}", out.join(&e.path).display()))?;
         }
     }
     if block.entries.iter().all(|e| e.is_dir || e.size == 0) && block.packed == 0 {
         if let Some(out) = out {
-            for e in block.entries.iter().filter(|e| !e.is_dir) {
+            for e in block.entries.iter().filter(|e| {
+                !e.is_dir
+                    && selected.is_none_or(|s| s.contains(&crate::selection::key(&e.path)))
+            }) {
                 create_file(&out.join(&e.path))?;
             }
         }
@@ -1166,6 +1186,7 @@ pub fn block(
         progress,
         data,
         free.map(|f| &**f),
+        selected,
     );
     match result {
         Ok(()) => {
@@ -1192,11 +1213,23 @@ fn part(target: &Path) -> PathBuf {
 /// The files in `out` that decoding `blocks` writes again, whole or partly
 /// written, each with the disk space it takes.
 pub fn leftovers(out: &Path, blocks: &[Block]) -> Vec<(PathBuf, u64)> {
+    leftovers_selected(out, blocks, None)
+}
+
+/// The unfinished output files for a block, limited to selected members.
+pub fn leftovers_selected(
+    out: &Path,
+    blocks: &[Block],
+    selected: Option<&HashSet<String>>,
+) -> Vec<(PathBuf, u64)> {
     let mut seen = std::collections::HashSet::new();
     blocks
         .iter()
         .flat_map(|b| &b.entries)
-        .filter(|e| !e.is_dir)
+        .filter(|e| {
+            !e.is_dir
+                && selected.is_none_or(|s| s.contains(&crate::selection::key(&e.path)))
+        })
         .flat_map(|e| {
             let t = out.join(&e.path);
             [part(&t), t]
@@ -1237,6 +1270,7 @@ fn entries(
     progress: &mut Progress,
     data: &Path,
     free: Option<&Freeing>,
+    selected: Option<&HashSet<String>>,
 ) -> Result<()> {
     let mut buf = vec![0u8; 1 << 20];
     let what = if out.is_some() {
@@ -1245,10 +1279,11 @@ fn entries(
         "verifying"
     };
     for e in block.entries.iter().filter(|e| !e.is_dir) {
-        let target = out.map(|o| o.join(&e.path));
+        let wanted = selected.is_none_or(|s| s.contains(&crate::selection::key(&e.path)));
+        let target = if wanted { out.map(|o| o.join(&e.path)) } else { None };
         let part = target.as_deref().map(part);
         let mut file = part.as_deref().map(create_file).transpose()?;
-        let mut crc = block.crc.hasher();
+        let mut crc = wanted.then(|| block.crc.hasher());
         let mut left = e.size;
         while left > 0 {
             let want = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
@@ -1262,7 +1297,9 @@ fn entries(
                     e.path.display()
                 );
             }
-            crc.update(&buf[..n]);
+            if let Some(crc) = &mut crc {
+                crc.update(&buf[..n]);
+            }
             if let (Some(f), Some(p)) = (file.as_mut(), part.as_deref()) {
                 write_patiently(f, &buf[..n], p, free)
                     .with_context(|| format!("writing {}", p.display()))?;
@@ -1276,13 +1313,15 @@ fn entries(
                 crate::resume::crash_point("bytes", n as u64);
             }
         }
-        let got = crc.finalize();
-        ensure!(
-            got == e.crc,
-            "{} decoded with CRC {got:08x}, the index says {:08x}",
-            e.path.display(),
-            e.crc
-        );
+        if let Some(crc) = crc {
+            let got = crc.finalize();
+            ensure!(
+                got == e.crc,
+                "{} decoded with CRC {got:08x}, the index says {:08x}",
+                e.path.display(),
+                e.crc
+            );
+        }
         // Flushed per file only with --free-as-read, which frees a block's
         // input before the next checkpoint: it was half the time of a ZIP of
         // 5,827 files. Otherwise the checkpoints flush them in batches.
@@ -1328,8 +1367,20 @@ pub fn flush(files: &[PathBuf]) -> Result<()> {
 /// CRC. Files get their name only once written and checked, so a block
 /// whose input is gone may still be done.
 pub fn on_disk(out: &Path, block: &Block) -> Result<bool> {
+    on_disk_selected(out, block, None)
+}
+
+/// Whether the selected files in this block are all whole and CRC-valid.
+pub fn on_disk_selected(
+    out: &Path,
+    block: &Block,
+    selected: Option<&HashSet<String>>,
+) -> Result<bool> {
     let mut buf = vec![0u8; 1 << 20];
-    for e in block.entries.iter().filter(|e| !e.is_dir) {
+    for e in block.entries.iter().filter(|e| {
+        !e.is_dir
+            && selected.is_none_or(|s| s.contains(&crate::selection::key(&e.path)))
+    }) {
         let Ok(mut f) = File::open(out.join(&e.path)) else {
             return Ok(false);
         };
@@ -1373,7 +1424,20 @@ pub fn run(
     dec: &Decoders,
     out: &Path,
     mode: Mode,
+    journal: Option<(&mut Journal, usize)>,
+    progress: &mut Progress,
+) -> Result<()> {
+    run_selected(job, dec, out, mode, journal, None, progress)
+}
+
+/// Extracts only selected members, while fully consuming every shared solid block.
+pub fn run_selected(
+    job: &Job,
+    dec: &Decoders,
+    out: &Path,
+    mode: Mode,
     mut journal: Option<(&mut Journal, usize)>,
+    selected: Option<&HashSet<String>>,
     progress: &mut Progress,
 ) -> Result<()> {
     let frees = mode.frees();
@@ -1411,13 +1475,14 @@ pub fn run(
         }
     }
     for (i, b) in blocks.iter().enumerate().skip(skip) {
-        block(
+        block_selected(
             job.data,
             &file,
             b,
             dec,
             Some(out),
             freeing.as_ref().filter(|_| mode == Mode::FreeAsRead),
+            selected,
             progress,
         )
         .with_context(|| format!("block '{}' of {}", b.method, job.data.display()))?;
@@ -1426,7 +1491,10 @@ pub fn run(
             let files = b
                 .entries
                 .iter()
-                .filter(|e| !e.is_dir)
+                .filter(|e| {
+                    !e.is_dir
+                        && selected.is_none_or(|s| s.contains(&crate::selection::key(&e.path)))
+                })
                 .map(|e| out.join(&e.path));
             let last = i + 1 == blocks.len();
             if let Some(upto) = j.finished(*f, i, files, b.unpacked(), last)?
@@ -1442,9 +1510,20 @@ pub fn run(
 
 /// Decodes everything and checks every CRC, writing and freeing nothing.
 pub fn verify(job: &Job, dec: &Decoders, progress: &mut Progress) -> Result<()> {
+    verify_selected(job, dec, None, progress)
+}
+
+/// Verifies only selected members; unrelated members in the same solid block
+/// are still consumed so the decoder stream remains aligned.
+pub fn verify_selected(
+    job: &Job,
+    dec: &Decoders,
+    selected: Option<&HashSet<String>>,
+    progress: &mut Progress,
+) -> Result<()> {
     let file = File::open(job.data).with_context(|| format!("opening {}", job.data.display()))?;
     for b in &job.archive.blocks {
-        block(job.data, &file, b, dec, None, None, progress)
+        block_selected(job.data, &file, b, dec, None, None, selected, progress)
             .with_context(|| format!("verifying block '{}' of {}", b.method, job.data.display()))?;
     }
     Ok(())

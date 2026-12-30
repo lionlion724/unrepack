@@ -346,6 +346,112 @@ fn stored_block_freed_as_read_is_deleted_at_the_end() {
 }
 
 #[test]
+fn selective_extraction_writes_only_matching_members_from_solid_blocks() {
+    let (t, arc, o) = extract(
+        "storing",
+        &[
+            "--include",
+            r"game\data\big.bin",
+            "--include",
+            "root.ini",
+            "--include",
+            "game/empty.cfg",
+        ],
+    );
+    ok(&o);
+    let out = t.path().join("out");
+    assert_eq!(
+        fs::read(out.join("game/data/big.bin")).unwrap(),
+        sample_files()[0].data
+    );
+    assert_eq!(fs::read(out.join("root.ini")).unwrap(), b"[x]");
+    assert_eq!(fs::metadata(out.join("game/empty.cfg")).unwrap().len(), 0);
+    assert!(!out.join("game/readme.txt").exists());
+    assert!(arc.exists(), "selective extraction must keep the archive");
+    assert!(!out.join(".unrepack-resume").exists());
+    assert!(!out.join(".unrepack-work").exists());
+}
+
+#[test]
+fn selective_extraction_supports_globs_and_refuses_a_miss() {
+    let (t, _arc, o) = extract("storing", &["--include", "game/data/*.bin"]);
+    ok(&o);
+    let out = t.path().join("out");
+    assert!(out.join("game/data/big.bin").is_file());
+    assert!(!out.join("game/readme.txt").exists());
+
+    let miss = unrepack(&[
+        "extract".as_ref(),
+        t.path().join("data1.doi").as_os_str(),
+        "-o".as_ref(),
+        t.path().join("miss").as_os_str(),
+        "--include".as_ref(),
+        "not-present.bin".as_ref(),
+    ]);
+    assert!(!miss.status.success());
+    assert!(
+        String::from_utf8_lossy(&miss.stderr).contains("none of the archive members matched"),
+        "{}",
+        String::from_utf8_lossy(&miss.stderr)
+    );
+}
+
+#[test]
+fn selective_extraction_resumes_only_with_the_same_patterns() {
+    let t = tempfile::tempdir().unwrap();
+    let arc = t.path().join("data1.doi");
+    write_archive(&arc, "storing", &sample_files(), false);
+    let out = t.path().join("out");
+    let run = |pattern: &str, crash: bool| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_unrepack"));
+        c.args(["extract", "--include", pattern, "--yes"])
+            .arg(&arc)
+            .arg("-o")
+            .arg(&out);
+        if crash {
+            c.env("UNREPACK_TEST_CRASH", "bytes:100");
+        }
+        c.output().unwrap()
+    };
+
+    let stopped = run("game/data/big.bin", true);
+    assert!(!stopped.status.success(), "test crash did not interrupt extraction");
+    assert!(out.join(".unrepack-resume").is_file());
+
+    let changed = run("root.ini", false);
+    assert!(!changed.status.success());
+    assert!(
+        String::from_utf8_lossy(&changed.stderr).contains("different --include patterns"),
+        "{}",
+        String::from_utf8_lossy(&changed.stderr)
+    );
+
+    let resumed = run("game/data/big.bin", false);
+    ok(&resumed);
+    assert_eq!(
+        fs::read(out.join("game/data/big.bin")).unwrap(),
+        sample_files()[0].data
+    );
+    assert!(!out.join("root.ini").exists());
+    assert!(!out.join(".unrepack-resume").exists());
+}
+
+#[test]
+fn selective_mode_refuses_to_free_the_repack() {
+    let (t, _arc, o) = extract(
+        "storing",
+        &["--include", "root.ini", "--free-as-read"],
+    );
+    assert!(!o.status.success());
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("cannot be combined"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(!t.path().join("out/.unrepack-resume").exists());
+}
+
+#[test]
 fn one_cls_stage_through_the_host() {
     if decoders().is_none() {
         return;

@@ -13,11 +13,13 @@ mod ifps;
 mod inno;
 mod recipe;
 mod resume;
+mod selection;
 mod tornado;
 mod update;
 mod win;
 mod zip;
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -27,6 +29,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use extract::{Decoders, Job, Progress, human};
 use resume::{Journal, Mode};
+use selection::Selection;
 
 const USAGE: &str = concat!(
     "unrepack ",
@@ -57,6 +60,11 @@ Options:
   --host <exe>      the 32-bit CLS host (default: unrepack-clshost.exe next to unrepack)
   --work <dir>      where decoders run and keep temp files (default: <output>\\.unrepack-work)
   --log <file>      also write every message and a progress line every 5 s to <file>
+  --include <glob>  extract only matching archive members; repeat for more patterns
+  --include-from <file>
+                    read one include pattern per line (blank lines and # comments ignored)
+  --memory-limit <size>
+                    cap the combined committed memory of decoder processes (for example 5G)
   --check           plan only: say whether it fits, change nothing
   --delete-each     delete each data file once all of it is extracted
   --free-as-read    free each data file's bytes as they are decoded: the least space. The
@@ -91,12 +99,62 @@ struct Args {
     host: Option<PathBuf>,
     work: Option<PathBuf>,
     log: Option<PathBuf>,
+    include: Vec<String>,
+    include_from: Option<PathBuf>,
+    memory_limit: Option<u64>,
     check: bool,
     delete_each: bool,
     free_as_read: bool,
     free_per_block: bool,
     verify: bool,
     yes: bool,
+}
+
+
+/// Parses a human-readable decoder memory cap. Units are binary: K/M/G/T,
+/// optionally followed by B or iB (for example 512M, 5G, 2GiB).
+fn parse_memory_limit(s: &str) -> Result<u64> {
+    let s = s.trim();
+    let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+    ensure!(digits > 0, "memory limit '{s}' must start with a number, e.g. 5G");
+    let n: u64 = s[..digits]
+        .parse()
+        .with_context(|| format!("invalid memory limit '{s}'"))?;
+    let unit = s[digits..].trim().to_ascii_lowercase();
+    let multiplier = match unit.as_str() {
+        "b" => 1u64,
+        "k" | "kb" | "kib" => 1u64 << 10,
+        "m" | "mb" | "mib" => 1u64 << 20,
+        "g" | "gb" | "gib" => 1u64 << 30,
+        "t" | "tb" | "tib" => 1u64 << 40,
+        _ => bail!("unknown memory limit unit '{unit}'; use B, K, M, G or T (for example 5G)"),
+    };
+    let bytes = n.checked_mul(multiplier).context("memory limit is too large")?;
+    ensure!(bytes > 0, "memory limit must be greater than zero");
+    Ok(bytes)
+}
+
+/// Reads --include and --include-from into the normalized member selector.
+fn selection_from_args(a: &Args) -> Result<Option<Selection>> {
+    let mut patterns = a.include.clone();
+    if let Some(path) = &a.include_from {
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("reading include patterns from {}", path.display()))?;
+        patterns.extend(
+            text.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .map(str::to_owned),
+        );
+    }
+    if patterns.is_empty() {
+        ensure!(
+            a.include_from.is_none(),
+            "--include-from contains no include patterns"
+        );
+        return Ok(None);
+    }
+    Ok(Some(Selection::new(patterns)?))
 }
 
 fn parse() -> Result<Args> {
@@ -113,6 +171,9 @@ fn parse() -> Result<Args> {
         host: None,
         work: None,
         log: None,
+        include: Vec::new(),
+        include_from: None,
+        memory_limit: None,
         check: false,
         delete_each: false,
         free_as_read: false,
@@ -133,6 +194,12 @@ fn parse() -> Result<Args> {
             "--host" => a.host = Some(value("--host")?),
             "--work" => a.work = Some(value("--work")?),
             "--log" => a.log = Some(value("--log")?),
+            "--include" => a.include.push(value("--include")?.to_string_lossy().into_owned()),
+            "--include-from" => a.include_from = Some(value("--include-from")?),
+            "--memory-limit" => {
+                let v = value("--memory-limit")?;
+                a.memory_limit = Some(parse_memory_limit(&v.to_string_lossy())?);
+            }
             "--check" => a.check = true,
             "--delete-each" => a.delete_each = true,
             "--free-as-read" => a.free_as_read = true,
@@ -876,9 +943,21 @@ fn list(path: &Path) -> Result<()> {
 /// ponytail: --free-as-read assumes output and freed input keep pace; a
 /// decoder that runs far ahead needs more, and the run pauses on a full disk.
 fn space_needed(jobs: &[(PathBuf, freearc::Archive)], mode: Mode) -> u64 {
+    space_needed_selected(jobs, mode, None)
+}
+
+fn space_needed_selected(
+    jobs: &[(PathBuf, freearc::Archive)],
+    mode: Mode,
+    selected: Option<&HashSet<String>>,
+) -> u64 {
     let size = |b: &freearc::Block| -> u64 {
         b.entries
             .iter()
+            .filter(|e| {
+                !e.is_dir
+                    && selected.is_none_or(|s| s.contains(&selection::key(&e.path)))
+            })
             .map(|e| e.size.next_multiple_of(4096))
             .sum()
     };
@@ -899,7 +978,15 @@ fn space_needed(jobs: &[(PathBuf, freearc::Archive)], mode: Mode) -> u64 {
                 for (k, b) in a.blocks.iter().enumerate() {
                     w += size(b);
                     peak = peak.max(w.saturating_sub(f));
-                    pending_out += b.unpacked();
+                    pending_out += b
+                        .entries
+                        .iter()
+                        .filter(|e| {
+                            !e.is_dir
+                                && selected.is_none_or(|s| s.contains(&selection::key(&e.path)))
+                        })
+                        .map(|e| e.size)
+                        .sum::<u64>();
                     pending_in += b.packed;
                     if pending_out >= resume::CHECKPOINT_BYTES || k + 1 == a.blocks.len() {
                         f += pending_in;
@@ -1019,12 +1106,33 @@ fn extract_cmd(a: Args) -> Result<()> {
         .clone()
         .context("say where to extract with -o <folder>")?;
     let out = std::path::absolute(&out)?;
+    let selection = selection_from_args(&a)?;
+    ensure!(
+        selection.is_none() || !(a.delete_each || a.free_as_read || a.free_per_block),
+        "--include cannot be combined with --delete-each, --free-as-read or --free-per-block:          selective extraction leaves unselected blocks in the repack"
+    );
     win::watch_memory();
+    if let Some(limit) = a.memory_limit {
+        win::set_decoder_memory_limit(limit)?;
+        say!(
+            "decoder process tree memory limit: {} committed",
+            human(limit)
+        );
+    }
     // Held to the end of the run, so `unrepack update` can't swap the host.
     let _host = update::hold_host();
     // An extraction that stopped left its journal in the output folder; it
     // names the data files, some of which may be deleted by now.
     let mut prior = resume::peek(&out)?;
+    if let Some(j) = &prior {
+        let wanted = selection
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.patterns().to_vec());
+        ensure!(
+            j.header.includes == wanted,
+            "the output folder holds an extraction with different --include patterns;              run the same command again, or extract into an empty folder"
+        );
+    }
     let files = match &prior {
         Some(j) => resumed_files(j, &a.inputs)?,
         None => md5_check(data_files(&a.inputs)?)?,
@@ -1039,7 +1147,14 @@ fn extract_cmd(a: Args) -> Result<()> {
     // A Setup.exe next to a ZIP is some other download's: neither its steps
     // nor its decoders apply.
     let zips = zip::sniff(files.iter().find(|f| f.exists()).unwrap_or(&files[0]));
-    let steps = if zips { None } else { recipe_for(&src_dir)? };
+    let steps = if zips || selection.is_some() {
+        if selection.is_some() {
+            note!("selective mode: extracting archive members directly; Setup.exe patch/rebuild steps will not run");
+        }
+        None
+    } else {
+        recipe_for(&src_dir)?
+    };
     // The stopped run got as far as deleting every data file: only the
     // journal is left to go. With Setup's steps, commands may still be due
     // after that; the steps below skip what is done.
@@ -1149,12 +1264,46 @@ fn extract_cmd(a: Args) -> Result<()> {
         if let Some(j) = &prior {
             let d = &j.header.data[i];
             ensure!(
-                fs::metadata(f)?.len() == d.len && arc.blocks.len() == d.blocks,
+                fs::metadata(f)?.len() == d.len,
                 "{} isn't the file the stopped extraction was reading",
                 f.display()
             );
         }
         jobs.push((f.clone(), arc));
+    }
+    // Prune blocks that contain no requested member. A shared solid block is
+    // still decoded completely; only its selected entries are written.
+    let selected_paths: Option<HashSet<String>> = if let Some(selector) = &selection {
+        let selected: HashSet<String> = jobs
+            .iter()
+            .flat_map(|(_, archive)| &archive.blocks)
+            .flat_map(|block| &block.entries)
+            .filter(|entry| !entry.is_dir && selector.matches_path(&entry.path))
+            .map(|entry| selection::key(&entry.path))
+            .collect();
+        ensure!(
+            !selected.is_empty(),
+            "none of the archive members matched the --include patterns"
+        );
+        for (_, archive) in &mut jobs {
+            archive.blocks.retain(|block| {
+                block.entries.iter().any(|entry| {
+                    !entry.is_dir && selected.contains(&selection::key(&entry.path))
+                })
+            });
+        }
+        Some(selected)
+    } else {
+        None
+    };
+    if let Some(j) = &prior {
+        for (i, (_, archive)) in jobs.iter().enumerate() {
+            ensure!(
+                archive.blocks.len() == j.header.data[i].blocks,
+                "{} has a different selected block index than the interrupted extraction",
+                j.header.data[i].path.display()
+            );
+        }
     }
     // With --free-as-read, blocks after the last checkpoint may be freed:
     // one whose files are all on disk is done, and one that is partly freed
@@ -1167,7 +1316,7 @@ fn extract_cmd(a: Args) -> Result<()> {
                 continue;
             }
             for (k, b) in arc.blocks.iter().enumerate().skip(j.blocks_done(i)) {
-                if extract::on_disk(&out, b)? {
+                if extract::on_disk_selected(&out, b, selected_paths.as_ref())? {
                     j.mark_done(i, k)?;
                     continue;
                 }
@@ -1293,6 +1442,12 @@ fn extract_cmd(a: Args) -> Result<()> {
         for b in &arc.blocks {
             dec.check(b).with_context(|| format!("{}", f.display()))?;
             for e in &b.entries {
+                if selected_paths
+                    .as_ref()
+                    .is_some_and(|selected| !selected.contains(&selection::key(&e.path)))
+                {
+                    continue;
+                }
                 let key = e.path.to_string_lossy().to_lowercase();
                 if let Some(first) = seen.insert(key, f).filter(|_| !e.is_dir) {
                     let (a, b) = (
@@ -1377,6 +1532,13 @@ fn extract_cmd(a: Args) -> Result<()> {
         _ => Vec::new(),
     };
     if let Some(j) = &prior {
+        let wanted = selection
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.patterns().to_vec());
+        ensure!(
+            j.header.includes == wanted,
+            "the output folder holds an extraction with different --include patterns;              run the same command again, or extract into an empty folder"
+        );
         ensure!(
             j.header.mode == mode,
             "{} holds an extraction that stopped, started {}; run it again the same way, or \
@@ -1412,29 +1574,55 @@ fn extract_cmd(a: Args) -> Result<()> {
     }
     let total_out: u64 = rest.iter().map(|(_, a)| a.unpacked()).sum();
     let total_in: u64 = rest.iter().map(|(_, a)| a.len).sum();
-    let need = space_needed(&rest, mode);
+    let need = space_needed_selected(&rest, mode, selected_paths.as_ref());
     // What the stopped run wrote of the data file it was in, past its last
     // done block, is deleted and written again, so its space counts as free.
     let redo = prior
         .as_ref()
         .and_then(|j| (0..rest.len()).find(|&i| !j.complete(i)))
-        .map_or(Vec::new(), |i| extract::leftovers(&out, &rest[i].1.blocks));
+        .map_or(Vec::new(), |i| {
+            extract::leftovers_selected(&out, &rest[i].1.blocks, selected_paths.as_ref())
+        });
     let reused: u64 = redo.iter().map(|(_, n)| n).sum();
     let free = win::free_space(&out)? + reused;
-    say!(
-        "{} data file(s), {} packed, {} to write; free {}, needed {}{}",
-        jobs.len(),
-        human(total_in),
-        human(total_out),
-        human(free),
-        human(need),
-        match mode {
-            Mode::FreeAsRead => " (freeing the repack as it is read)",
-            Mode::FreePerBlock => " (freeing each block of the repack once it is on disk)",
-            Mode::DeleteEach => " (deleting each data file when done)",
-            Mode::Keep => "",
-        }
-    );
+    let selected_out: u64 = jobs
+        .iter()
+        .flat_map(|(_, archive)| &archive.blocks)
+        .flat_map(|block| &block.entries)
+        .filter(|entry| {
+            !entry.is_dir
+                && selected_paths
+                    .as_ref()
+                    .is_none_or(|selected| selected.contains(&selection::key(&entry.path)))
+        })
+        .map(|entry| entry.size)
+        .sum();
+    if selection.is_some() {
+        say!(
+            "{} data file(s), {} packed, {} solid-block bytes to decode, {} selected bytes to write; free {}, needed {}",
+            jobs.len(),
+            human(total_in),
+            human(total_out),
+            human(selected_out),
+            human(free),
+            human(need)
+        );
+    } else {
+        say!(
+            "{} data file(s), {} packed, {} to write; free {}, needed {}{}",
+            jobs.len(),
+            human(total_in),
+            human(total_out),
+            human(free),
+            human(need),
+            match mode {
+                Mode::FreeAsRead => " (freeing the repack as it is read)",
+                Mode::FreePerBlock => " (freeing each block of the repack once it is on disk)",
+                Mode::DeleteEach => " (deleting each data file when done)",
+                Mode::Keep => "",
+            }
+        );
+    }
     if reused > 0 {
         say!(
             "{} of what counts as free is files the stopped run left unfinished, which are deleted \
@@ -1442,7 +1630,8 @@ fn extract_cmd(a: Args) -> Result<()> {
             human(reused)
         );
     }
-    if mode == Mode::Keep
+    if selection.is_none()
+        && mode == Mode::Keep
         && prior.is_none()
         && steps
             .as_ref()
@@ -1544,12 +1733,13 @@ fn extract_cmd(a: Args) -> Result<()> {
         let temp = extract::FolderPeak::start(dec.work.clone());
         for (f, arc) in rest.iter().filter(|(_, a)| !a.blocks.is_empty()) {
             note!("verifying {}", f.display());
-            let r = extract::verify(
+            let r = extract::verify_selected(
                 &Job {
                     data: f,
                     archive: arc,
                 },
                 &dec,
+                selected_paths.as_ref(),
                 &mut p,
             );
             if r.is_err() {
@@ -1596,6 +1786,9 @@ fn extract_cmd(a: Args) -> Result<()> {
             &out,
             resume::Header {
                 mode,
+                includes: selection
+                    .as_ref()
+                    .map_or_else(Vec::new, |s| s.patterns().to_vec()),
                 data: jobs
                     .iter()
                     .map(|(f, a)| -> Result<_> {
@@ -1708,7 +1901,7 @@ fn extract_cmd(a: Args) -> Result<()> {
     for (i, (f, arc)) in jobs.iter().enumerate() {
         if !journal.complete(i) {
             note!("extracting {}", f.display());
-            extract::run(
+            extract::run_selected(
                 &Job {
                     data: f,
                     archive: arc,
@@ -1717,6 +1910,7 @@ fn extract_cmd(a: Args) -> Result<()> {
                 &out,
                 mode,
                 Some((&mut journal, i)),
+                selected_paths.as_ref(),
                 &mut p,
             )?;
         }
@@ -1728,8 +1922,17 @@ fn extract_cmd(a: Args) -> Result<()> {
     }
     journal.finish()?;
     let _ = fs::remove_dir(&dec.work);
-    say!("done: {} in {}", human(total_out), out.display());
-    game::announce(&out, setup_in(&src_dir).filter(|_| !zips).as_deref());
+    if selection.is_some() {
+        say!(
+            "done: {} selected member path(s), {} selected bytes in {}",
+            selected_paths.as_ref().map_or(0, |s| s.len()),
+            human(selected_out),
+            out.display()
+        );
+    } else {
+        say!("done: {} in {}", human(total_out), out.display());
+        game::announce(&out, setup_in(&src_dir).filter(|_| !zips).as_deref());
+    }
     Ok(())
 }
 
@@ -1912,6 +2115,15 @@ mod tests {
                 crc: freearc::Crc::Ieee,
             }],
         }
+    }
+
+    #[test]
+    fn memory_limits_parse_binary_units_and_reject_bad_values() {
+        assert_eq!(parse_memory_limit("5G").unwrap(), 5 * (1 << 30));
+        assert_eq!(parse_memory_limit("512MiB").unwrap(), 512 * (1 << 20));
+        assert_eq!(parse_memory_limit("2048k").unwrap(), 2 * (1 << 20));
+        assert!(parse_memory_limit("0").is_err());
+        assert!(parse_memory_limit("5PB").is_err());
     }
 
     #[test]
