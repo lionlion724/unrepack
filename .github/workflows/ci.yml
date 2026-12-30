@@ -42,6 +42,10 @@ jobs:
       - name: Format
         run: cargo fmt --check
 
+      - name: Linux/Wine launcher smoke test
+        shell: bash
+        run: bash tests/linux-launcher.sh
+
       - name: Clippy
         run: cargo clippy --release --all-targets -- -D warnings
 
@@ -67,6 +71,7 @@ jobs:
             target/release/unrepack.exe
             target/release/unrepack-gui.exe
             target/release/unrepack-clshost.exe
+            scripts/unrepack-linux.sh
             README.md
             LICENSE-*
 
@@ -86,7 +91,7 @@ jobs:
           if ("v$ver" -ne $tag) { throw "tag $tag doesn't match Cargo.toml version $ver" }
           $name = "unrepack-$ver-windows-x64"
           New-Item -ItemType Directory $name | Out-Null
-          Copy-Item target/release/unrepack.exe, target/release/unrepack-gui.exe, target/release/unrepack-clshost.exe, README.md, LICENSE-* $name
+          Copy-Item target/release/unrepack.exe, target/release/unrepack-gui.exe, target/release/unrepack-clshost.exe, scripts/unrepack-linux.sh, README.md, LICENSE-* $name
           Compress-Archive $name "$name.zip"
           $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
           Set-Content "$name.zip.sha256" "$hash *$name.zip" -NoNewline

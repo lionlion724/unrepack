@@ -110,10 +110,32 @@ rebuild and post-install commands, so it may not produce a complete, playable ga
 It cannot be combined with `--delete-each`, `--free-as-read` or
 `--free-per-block`, because unselected archive data must be retained.
 
-`--memory-limit 5G` applies a Windows Job Object cap to the combined committed
-memory of decoder processes and their child helpers. It does not include unrepack
-itself or the operating system. Reaching the cap can make a decoder allocation
-fail and stop extraction; raise the cap or omit the option if that happens.
+On native Windows, `--memory-limit 5G` applies a Windows Job Object cap to the
+combined committed memory of decoder processes and their child helpers. It does
+not include unrepack itself or the operating system. Reaching the cap can make
+a decoder allocation fail and stop extraction; raise the cap or omit the option
+if that happens. On Linux under Wine, use the systemd-cgroup launcher below:
+upstream Wine does not implement the Job Object memory-limit APIs.
+
+### Linux and Wine
+
+The program itself remains a Windows executable. On Linux (including ARM64),
+use `unrepack-linux.sh` from the release zip, or
+`scripts/unrepack-linux.sh` from a source checkout. It runs the Windows CLI
+through Wine:
+
+```bash
+WINE=wine ./unrepack-linux.sh --memory-limit 5G extract "/path/to/repack" \
+  -o "/path/to/game" --include 'Data/level_3*'
+```
+
+Set `UNREPACK_EXE=/full/path/to/unrepack.exe` if it is not next to the script
+or in the usual source-build locations. Set `WINE` or `WINE_BIN` to the Wine
+executable you use. The memory-limited mode requires `systemd-run`, an active
+systemd user manager, and an available systemd memory controller. It fails
+rather than silently running without the requested limit. The limit covers
+the Wine scope and extraction/codec subprocesses; reaching it can cause the
+cgroup to OOM-kill a process and stop the extraction.
 
 When it finishes, unrepack says where the game's .exe is, as one line on stdout: `game: <path>` when `Setup.exe` declares a shortcut to an .exe in the game folder (the desktop one first, then the Start menu one; uninstallers, redistributables and shortcuts that take a setting Setup only knows at install time are left out), or `game (a guess): <path>`, up to three, when it declares none. The path is followed by tab, parameters, tab, working folder and tab, the shortcut's name when Setup gives them. Nothing is started.
 
