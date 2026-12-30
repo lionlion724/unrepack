@@ -1116,13 +1116,18 @@ fn write_patiently(
     Ok(())
 }
 
-/// Decodes one block. With `out` set, writes its entries there; without,
-/// only checks every CRC. `free` frees the packed bytes once the block is on
-/// disk, or as they are read when space is low: blocks go front to back and
-/// nothing before the current one is read again, so the gap before a block and
-/// the end of the last one go too (else a ZIP of files under 1 MiB, one block
-/// each, frees nothing).
-pub fn block(
+/// Parameters for decoding a block. Kept together so call sites cannot
+/// accidentally swap the output, freeing and selection options.
+#[derive(Clone, Copy)]
+struct BlockOptions<'a> {
+    out: Option<&'a Path>,
+    free: Option<&'a Arc<Freeing>>,
+    selected: Option<&'a HashSet<String>>,
+}
+
+/// Test helper for the unfiltered block decoder.
+#[cfg(test)]
+fn block(
     data: &Path,
     file: &File,
     block: &Block,
@@ -1131,7 +1136,18 @@ pub fn block(
     free: Option<&Arc<Freeing>>,
     progress: &mut Progress,
 ) -> Result<()> {
-    block_selected(data, file, block, dec, out, free, None, progress)
+    block_selected(
+        data,
+        file,
+        block,
+        dec,
+        BlockOptions {
+            out,
+            free,
+            selected: None,
+        },
+        progress,
+    )
 }
 
 /// Decodes a complete solid block, but only creates selected output members.
@@ -1140,11 +1156,10 @@ fn block_selected(
     file: &File,
     block: &Block,
     dec: &Decoders,
-    out: Option<&Path>,
-    free: Option<&Arc<Freeing>>,
-    selected: Option<&HashSet<String>>,
+    options: BlockOptions<'_>,
     progress: &mut Progress,
 ) -> Result<()> {
+    let BlockOptions { out, free, selected } = options;
     if let Some(out) = out {
         // Selected files create their own parent folders. Avoid unrelated empty
         // directory entries when only a subset of the archive is requested.
@@ -1215,7 +1230,8 @@ fn part(target: &Path) -> PathBuf {
 
 /// The files in `out` that decoding `blocks` writes again, whole or partly
 /// written, each with the disk space it takes.
-pub fn leftovers(out: &Path, blocks: &[Block]) -> Vec<(PathBuf, u64)> {
+#[cfg(test)]
+fn leftovers(out: &Path, blocks: &[Block]) -> Vec<(PathBuf, u64)> {
     leftovers_selected(out, blocks, None)
 }
 
@@ -1369,13 +1385,6 @@ pub fn flush(files: &[PathBuf]) -> Result<()> {
     })
 }
 
-/// Whether every file of `block` is in `out` already, whole: right size and
-/// CRC. Files get their name only once written and checked, so a block
-/// whose input is gone may still be done.
-pub fn on_disk(out: &Path, block: &Block) -> Result<bool> {
-    on_disk_selected(out, block, None)
-}
-
 /// Whether the selected files in this block are all whole and CRC-valid.
 pub fn on_disk_selected(
     out: &Path,
@@ -1485,9 +1494,11 @@ pub fn run_selected(
             &file,
             b,
             dec,
-            Some(out),
-            freeing.as_ref().filter(|_| mode == Mode::FreeAsRead),
-            selected,
+            BlockOptions {
+                out: Some(out),
+                free: freeing.as_ref().filter(|_| mode == Mode::FreeAsRead),
+                selected,
+            },
             progress,
         )
         .with_context(|| format!("block '{}' of {}", b.method, job.data.display()))?;
@@ -1513,11 +1524,6 @@ pub fn run_selected(
     Ok(())
 }
 
-/// Decodes everything and checks every CRC, writing and freeing nothing.
-pub fn verify(job: &Job, dec: &Decoders, progress: &mut Progress) -> Result<()> {
-    verify_selected(job, dec, None, progress)
-}
-
 /// Verifies only selected members; unrelated members in the same solid block
 /// are still consumed so the decoder stream remains aligned.
 pub fn verify_selected(
@@ -1528,8 +1534,19 @@ pub fn verify_selected(
 ) -> Result<()> {
     let file = File::open(job.data).with_context(|| format!("opening {}", job.data.display()))?;
     for b in &job.archive.blocks {
-        block_selected(job.data, &file, b, dec, None, None, selected, progress)
-            .with_context(|| format!("verifying block '{}' of {}", b.method, job.data.display()))?;
+        block_selected(
+            job.data,
+            &file,
+            b,
+            dec,
+            BlockOptions {
+                out: None,
+                free: None,
+                selected,
+            },
+            progress,
+        )
+        .with_context(|| format!("verifying block '{}' of {}", b.method, job.data.display()))?;
     }
     Ok(())
 }

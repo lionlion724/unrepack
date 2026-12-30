@@ -17,6 +17,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetFileInformationByHandle, GetVolumeInformationByHandleW,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 use windows_sys::Win32::System::Ioctl::{
     FILE_ZERO_DATA_INFORMATION, FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA,
 };
@@ -57,9 +58,23 @@ fn job() -> usize {
     })
 }
 
+/// Returns true in Wine, which exports this ntdll entry point.
+fn running_under_wine() -> bool {
+    unsafe {
+        let ntdll = GetModuleHandleA(b"ntdll.dll\0".as_ptr());
+        !ntdll.is_null() && GetProcAddress(ntdll, b"wine_get_version\0".as_ptr()).is_some()
+    }
+}
+
 /// Caps committed memory for the combined decoder process tree. The main
 /// unrepack process and the operating system are not included.
 pub fn set_decoder_memory_limit(bytes: u64) -> io::Result<()> {
+    if running_under_wine() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Wine does not enforce Windows Job Object memory limits; on Linux use scripts/unrepack-linux.sh --memory-limit <size> so systemd cgroups cap the Wine process tree",
+        ));
+    }
     use windows_sys::Win32::System::JobObjects::{
         JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,

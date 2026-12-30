@@ -114,8 +114,9 @@ On native Windows, `--memory-limit 5G` applies a Windows Job Object cap to the
 combined committed memory of decoder processes and their child helpers. It does
 not include unrepack itself or the operating system. Reaching the cap can make
 a decoder allocation fail and stop extraction; raise the cap or omit the option
-if that happens. On Linux under Wine, use the systemd-cgroup launcher below:
-upstream Wine does not implement the Job Object memory-limit APIs.
+if that happens. Passing `--memory-limit` directly to the Windows executable
+under Wine is refused because Wine does not enforce the Job Object limit. On
+Linux under Wine, use the systemd-cgroup launcher below instead.
 
 ### Linux and Wine
 
